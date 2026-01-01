@@ -1,172 +1,162 @@
 import os
 import sys
 from flask import Flask, render_template, request, send_file, jsonify, send_from_directory
-from werkzeug.utils import secure_filename
-from PIL import Image
 import io
+import time
+import traceback
 
-# Check Python version
-python_version = sys.version_info
-print(f"Python version: {python_version.major}.{python_version.minor}.{python_version.micro}")
+# Configuration
+app = Flask(__name__)
 
-# Try to import rembg
+# Get PORT from Render environment
+port = int(os.environ.get('PORT', 5000))
+
+# Try to import rembg (with fallback for build phase)
+REMBG_AVAILABLE = False
+remove_function = None
+
 try:
     from rembg import remove
     REMBG_AVAILABLE = True
-    print("✓ rembg imported successfully")
+    remove_function = remove
+    print("✓ Rembg loaded successfully")
 except ImportError as e:
+    print(f"✗ Rembg import failed: {e}")
     REMBG_AVAILABLE = False
-    print(f"✗ rembg not available: {e}")
+except Exception as e:
+    print(f"✗ Error loading rembg: {e}")
+    REMBG_AVAILABLE = False
 
-app = Flask(__name__)
+# App configuration
+app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-key-12345')
+app.config['MAX_CONTENT_LENGTH'] = 8 * 1024 * 1024  # 8MB for free tier
 
-# Configuration for Render
-app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', os.urandom(24).hex())
-app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB
+# Use /tmp for Render's ephemeral storage
+if 'RENDER' in os.environ:
+    BASE_DIR = '/tmp'
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Use absolute paths for Render
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-app.config['UPLOAD_FOLDER'] = os.path.join(BASE_DIR, 'static', 'uploads')
-app.config['RESULT_FOLDER'] = os.path.join(BASE_DIR, 'static', 'results')
+app.config['UPLOAD_FOLDER'] = os.path.join(BASE_DIR, 'uploads')
+app.config['RESULT_FOLDER'] = os.path.join(BASE_DIR, 'results')
 
-# Allowed extensions
-ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'webp', 'bmp'}
-
-# Create folders if they don't exist
+# Create directories
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 os.makedirs(app.config['RESULT_FOLDER'], exist_ok=True)
 
-# Add cleanup for old files (Render has ephemeral storage)
-import time
-import threading
-from datetime import datetime, timedelta
-
-def cleanup_old_files():
-    """Remove files older than 1 hour"""
-    while True:
-        try:
-            current_time = time.time()
-            for folder in [app.config['UPLOAD_FOLDER'], app.config['RESULT_FOLDER']]:
-                if os.path.exists(folder):
-                    for filename in os.listdir(folder):
-                        file_path = os.path.join(folder, filename)
-                        if os.path.isfile(file_path):
-                            # Remove files older than 1 hour
-                            if current_time - os.path.getmtime(file_path) > 3600:
-                                os.remove(file_path)
-                                print(f"Cleaned up: {filename}")
-        except Exception as e:
-            print(f"Cleanup error: {e}")
-        
-        # Run every 30 minutes
-        time.sleep(1800)
-
-# Start cleanup thread in production
-if not os.environ.get('FLASK_DEBUG'):
-    cleanup_thread = threading.Thread(target=cleanup_old_files, daemon=True)
-    cleanup_thread.start()
+# Allowed file types
+ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'webp'}
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 @app.route('/')
-def index():
-    if not REMBG_AVAILABLE:
-        return render_template('error.html', 
-                             error="Service Unavailable", 
-                             message="Background removal service is temporarily unavailable.")
-    return render_template('index.html')
+def home():
+    """Home page"""
+    return render_template('index.html', service_available=REMBG_AVAILABLE)
 
 @app.route('/remove-bg', methods=['POST'])
 def remove_background():
+    """Process image to remove background"""
     if not REMBG_AVAILABLE:
-        return jsonify({'error': 'Background removal service is unavailable. Please try again later.'}), 503
+        return jsonify({
+            'success': False,
+            'error': 'Background removal service is currently unavailable. Please refresh and try again.'
+        }), 503
     
+    # Check if file was uploaded
     if 'image' not in request.files:
-        return jsonify({'error': 'No file uploaded'}), 400
+        return jsonify({'success': False, 'error': 'No file uploaded'}), 400
     
     file = request.files['image']
     
+    # Check if file is selected
     if file.filename == '':
-        return jsonify({'error': 'No file selected'}), 400
+        return jsonify({'success': False, 'error': 'No file selected'}), 400
     
+    # Check file type
     if not allowed_file(file.filename):
-        return jsonify({'error': 'File type not allowed. Use PNG, JPG, JPEG, WEBP, or BMP'}), 400
+        return jsonify({
+            'success': False,
+            'error': 'File type not allowed. Please use PNG, JPG, or WEBP format.'
+        }), 400
     
     try:
-        # Validate file size
-        file.seek(0, 2)  # Seek to end
-        file_size = file.tell()
-        file.seek(0)  # Reset to beginning
+        # Read file
+        file_bytes = file.read()
         
-        if file_size > app.config['MAX_CONTENT_LENGTH']:
-            return jsonify({'error': f'File too large. Maximum size is 16MB.'}), 400
-        
-        # Read image file
-        input_image = file.read()
+        # Check file size
+        if len(file_bytes) > app.config['MAX_CONTENT_LENGTH']:
+            return jsonify({
+                'success': False,
+                'error': f'File too large. Maximum size is 8MB.'
+            }), 400
         
         # Remove background
-        output_image = remove(input_image)
-        
-        # Convert to PIL Image
-        image = Image.open(io.BytesIO(output_image))
+        result_bytes = remove_function(file_bytes)
         
         # Generate unique filename
-        original_filename = secure_filename(file.filename)
-        base_name = os.path.splitext(original_filename)[0]
-        timestamp = int(time.time())
-        result_filename = f"{base_name}_{timestamp}_nobg.png"
+        import hashlib
+        timestamp = str(int(time.time()))
+        file_hash = hashlib.md5(file_bytes).hexdigest()[:8]
+        result_filename = f"nobg_{timestamp}_{file_hash}.png"
         result_path = os.path.join(app.config['RESULT_FOLDER'], result_filename)
         
         # Save result
-        image.save(result_path, 'PNG')
+        from PIL import Image
+        img = Image.open(io.BytesIO(result_bytes))
+        img.save(result_path, 'PNG')
         
-        # Save original (optional, for display)
-        original_filename_saved = f"{base_name}_{timestamp}_original{os.path.splitext(original_filename)[1]}"
-        original_path = os.path.join(app.config['UPLOAD_FOLDER'], original_filename_saved)
-        file.seek(0)
-        file.save(original_path)
-        
-        # Return URLs (Render will serve static files from /static/)
+        # Return success with download link
         return jsonify({
             'success': True,
-            'original': f'/static/uploads/{original_filename_saved}',
-            'result': f'/static/results/{result_filename}',
+            'download_url': f'/download/{result_filename}',
             'filename': result_filename,
             'message': 'Background removed successfully!'
         })
         
     except Exception as e:
-        print(f"Background removal error: {str(e)}")
-        return jsonify({'error': 'Failed to process image. Please try again.'}), 500
+        print(f"Error processing image: {e}")
+        print(traceback.format_exc())
+        return jsonify({
+            'success': False,
+            'error': 'Failed to process image. Please try with a different image.'
+        }), 500
 
 @app.route('/download/<filename>')
-def download_file(filename):
+def download(filename):
+    """Download processed image"""
     try:
-        result_path = os.path.join(app.config['RESULT_FOLDER'], filename)
+        file_path = os.path.join(app.config['RESULT_FOLDER'], filename)
         return send_file(
-            result_path,
+            file_path,
             as_attachment=True,
-            download_name=filename
+            download_name=filename,
+            mimetype='image/png'
         )
     except FileNotFoundError:
-        return jsonify({'error': 'File not found'}), 404
+        return jsonify({'error': 'File not found or expired'}), 404
 
 @app.route('/health')
-def health_check():
-    """Health check endpoint for Render"""
+def health():
+    """Health check endpoint"""
     return jsonify({
-        'status': 'healthy',
+        'status': 'ok',
         'service': 'background-remover',
         'rembg_available': REMBG_AVAILABLE,
-        'timestamp': datetime.now().isoformat()
+        'timestamp': time.time()
     })
 
-# Add static file serving (important for Render)
-@app.route('/static/<path:path>')
-def serve_static(path):
-    return send_from_directory('static', path)
+@app.route('/static/<path:filename>')
+def serve_static(filename):
+    """Serve static files"""
+    return send_from_directory('static', filename)
 
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', 5000))
+    print(f"Starting server on port {port}")
+    print(f"Rembg available: {REMBG_AVAILABLE}")
+    print(f"Upload folder: {app.config['UPLOAD_FOLDER']}")
+    
+    # For production, use gunicorn (handled by Procfile)
+    # For local, use Flask development server
     app.run(host='0.0.0.0', port=port, debug=False)
