@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Error - Background Remover</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+            text-align: center;
+        }
+        .error-box {
+            background: #ffe6e6;
+            border: 2px solid #ff4444;
+            border-radius: 10px;
+            padding: 30px;
+            margin: 20px 0;
+        }
+        code {
+            background: #333;
+            color: #fff;
+            padding: 10px 15px;
+            border-radius: 5px;
+            display: block;
+            margin: 10px 0;
+            font-family: monospace;
+        }
+        .btn {
+            background: #4CAF50;
+            color: white;
+            padding: 10px 20px;
+            text-decoration: none;
+            border-radius: 5px;
+            display: inline-block;
+            margin: 10px;
+        }
+    </style>
+</head>
+<body>
+    <h1>⚠️ Setup Required</h1>
+    
+    <div class="error-box">
+        <h2>{{ error }}</h2>
+        <p>{{ message }}</p>
+    </div>
+    
+    <h3>To fix this, run these commands:</h3>
+    
+    <code>pip install --upgrade pip</code>
+    <code>pip install Flask==3.0.0 rembg==2.0.69 Pillow==10.1.0 numpy==1.26.0 onnxruntime==1.16.3</code>
+    
+    <h3>Or create a new requirements.txt file:</h3>
+    
+    <code>Flask==3.0.0<br>rembg==2.0.69<br>Pillow==10.1.0<br>numpy==1.26.0<br>python-dotenv==1.0.0<br>onnxruntime==1.16.3</code>
+    
+    <br><br>
+    <a href="/" class="btn">Retry</a>
+    <a href="https://www.python.org/downloads/" class="btn">Download Python 3.11</a>
+</body>
+</html>
